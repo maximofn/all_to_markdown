@@ -1,247 +1,202 @@
 """
-Main script to crawl documentation and convert all pages to Markdown.
-
-This script orchestrates the entire process:
-1. Crawls a documentation website to find all pages (URLs saved by crawler)
-2. Reads URLs from the file created by the crawler
-3. Converts each page to Markdown format
-4. Saves all Markdown files in an organized output directory
+Crawl a documentation site and convert every page to Markdown.
 
 Usage:
-    python main.py <base_url> [-o OUTPUT_DIR] [-f URLS_FILE]
-
-Examples:
-    python main.py "https://www.gradio.app/main/guides/quickstart"
-    python main.py "https://docs.python.org/3/tutorial/" -o python_docs
-    python main.py "https://example.com/docs" -o docs -f urls.txt
+    python main.py <start_url> [options]
+    python main.py <start_url> --skip-crawl -f urls.txt
 """
 
-import sys
 import argparse
+import re
+import sys
 from pathlib import Path
 from urllib.parse import urlparse
-import re
 
-# Import functions from our other scripts
+import crawl_documentation as crawler
 from crawl_documentation import crawl_documentation
 from url_to_markdown import convert_url_to_markdown
+
+DEFAULT_OUTPUT_DIR = "markdown_output"
 
 
 def sanitize_filename(url: str) -> str:
     """
-    Convert a URL to a safe filename for saving Markdown files.
-    
+    Turn a URL into a filename that is safe on every operating system.
+
     Args:
-        url (str): The URL to convert to a filename
-        
+        url (str): The URL to convert.
+
     Returns:
-        str: A sanitized filename safe for all operating systems
-        
+        str: A sanitized ``.md`` filename.
+
     Example:
         "https://example.com/docs/getting-started" -> "docs_getting-started.md"
     """
-    # Parse the URL to get the path component
     parsed = urlparse(url)
-    path = parsed.path
-    
-    # Remove leading/trailing slashes
-    path = path.strip('/')
-    
-    # Replace slashes with underscores
-    path = path.replace('/', '_')
-    
-    # Remove or replace unsafe characters for filenames
-    # Keep only alphanumeric, dash, underscore, and dots
-    path = re.sub(r'[^\w\-_\.]', '_', path)
-    
-    # Remove consecutive underscores
-    path = re.sub(r'_+', '_', path)
-    
-    # If the path is empty, use the domain name
+
+    path = parsed.path.strip("/").replace("/", "_")
+    path = re.sub(r"[^\w\-_\.]", "_", path)
+    path = re.sub(r"_+", "_", path)
+
+    # Landing pages have an empty path, so fall back to the domain
     if not path:
-        path = parsed.netloc.replace('.', '_')
-    
-    # Add .md extension
+        path = parsed.netloc.replace(".", "_")
+
     return f"{path}.md"
 
 
-def process_documentation(base_url: str, output_dir: str = "markdown_output", urls_file: str = "documentation_urls.txt") -> None:
+def process_documentation(
+    start_url: str,
+    output_dir: str = DEFAULT_OUTPUT_DIR,
+    urls_file: str = crawler.DEFAULT_URLS_FILE,
+    skip_crawl: bool = False,
+    max_pages: int = crawler.DEFAULT_MAX_PAGES,
+    model: str = crawler.DEFAULT_MODEL,
+    reasoning_effort: str = crawler.DEFAULT_REASONING_EFFORT,
+    delay: float = crawler.DEFAULT_DELAY,
+) -> None:
     """
-    Main processing function that crawls documentation and converts to Markdown.
-    
-    This function:
-    1. Crawls the documentation starting from base_url (URLs are saved automatically by crawler)
-    2. Reads URLs from the file created by the crawler
-    3. Creates an output directory for Markdown files
-    4. Converts each URL to Markdown
-    5. Saves files with descriptive names
-    
+    Crawl a documentation site and write one Markdown file per page.
+
     Args:
-        base_url (str): The starting URL of the documentation to crawl
-        output_dir (str): Directory where Markdown files will be saved (default: "markdown_output")
-        urls_file (str): File where crawler saves URLs (default: "documentation_urls.txt")
+        start_url (str): URL the crawl starts from.
+        output_dir (str): Directory where the Markdown files are written.
+        urls_file (str): File the crawled URLs are written to and read back from.
+        skip_crawl (bool): Reuse an existing urls_file instead of crawling again.
+        max_pages (int): Maximum number of pages to crawl.
+        model (str): OpenAI model used to find navigation links.
+        reasoning_effort (str): Reasoning effort of the model.
+        delay (float): Seconds to wait between page requests.
     """
-    print("\n" + "=" * 80)
-    print("📚 ALL-TO-MARKDOWN - Documentation Converter")
-    print("=" * 80)
-    print(f"🌐 Base URL: {base_url}")
-    print(f"📁 Output directory: {output_dir}")
-    print(f"📄 URLs file: {urls_file}\n")
-    
-    # Step 1: Crawl the documentation to get all URLs
-    # Note: crawl_documentation() also saves URLs to the file automatically
-    print("🔍 STEP 1: Crawling documentation to find all pages...")
-    print("-" * 80)
-    # crawl_documentation(base_url)
-    print()  # Empty line for separation
-    
-    # Step 2: Read URLs from the file created by crawl_documentation()
-    print("📖 STEP 2: Reading URLs from file...")
-    print("-" * 80)
+    print(f"Base URL:  {start_url}")
+    print(f"Output:    {output_dir}")
+    print(f"URLs file: {urls_file}\n")
+
     urls_path = Path(urls_file)
-    
-    # Check if file exists
+
+    if skip_crawl:
+        print(f"Skipping crawl, reusing {urls_path}")
+    else:
+        print("Step 1/2: crawling the documentation")
+        crawl_documentation(
+            start_url=start_url,
+            max_pages=max_pages,
+            model=model,
+            reasoning_effort=reasoning_effort,
+            delay=delay,
+            urls_file=urls_file,
+        )
+
     if not urls_path.exists():
-        print(f"❌ Error: URLs file not found: {urls_path.absolute()}")
-        print("   The crawler should have created this file.")
+        print(f"Error: URLs file not found: {urls_path.absolute()}")
         return
-    
-    # Read URLs from file
-    try:
-        with open(urls_path, 'r', encoding='utf-8') as f:
-            # Read all lines and remove whitespace/newlines
-            urls_to_convert = [line.strip() for line in f if line.strip()]
-        print(f"✅ Read {len(urls_to_convert)} URLs from: {urls_path.absolute()}\n")
-    except Exception as e:
-        print(f"❌ Error reading URLs from file: {e}")
-        return
-    
-    # Validate that we have URLs to convert
+
+    urls_to_convert = [line.strip() for line in urls_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     if not urls_to_convert:
-        print("❌ No URLs found in file. Exiting.")
+        print(f"Error: no URLs in {urls_path.absolute()}")
         return
-    
-    # Step 3: Create output directory
+
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
-    print("📁 STEP 3: Creating output directory...")
-    print("-" * 80)
-    print(f"✅ Created directory: {output_path.absolute()}\n")
-    
-    # Step 4: Convert each URL to Markdown
-    print("=" * 80)
-    print("🔄 STEP 4: Converting pages to Markdown...")
-    print("=" * 80 + "\n")
-    
-    successful_conversions = 0
-    failed_conversions = 0
-    
+
+    print(f"\nStep 2/2: converting {len(urls_to_convert)} pages to Markdown")
+
+    succeeded = 0
+    failed = 0
+
     for index, url in enumerate(urls_to_convert, 1):
-        print(f"\n[{index}/{len(urls_to_convert)}] Processing: {url}")
-        print("-" * 80)
-        
-        # Generate a unique filename for this URL
+        print(f"\n[{index}/{len(urls_to_convert)}] {url}")
+
         filename = sanitize_filename(url)
-        output_file = output_path / filename
-        
-        # Convert URL to Markdown
-        success = convert_url_to_markdown(url, str(output_file))
-        
-        if success:
-            successful_conversions += 1
-            print(f"✅ Saved as: {filename}")
+        if convert_url_to_markdown(url, str(output_path / filename)):
+            succeeded += 1
         else:
-            failed_conversions += 1
-            print(f"❌ Failed to convert: {url}")
-        
-        # Add a separator for readability
-        if index < len(urls_to_convert):
-            print()
-    
-    # Step 5: Display summary
-    print("\n" + "=" * 80)
-    print("✨ CONVERSION COMPLETE!")
-    print("=" * 80)
-    print(f"✅ Successfully converted: {successful_conversions} pages")
-    if failed_conversions > 0:
-        print(f"❌ Failed conversions: {failed_conversions} pages")
-    print(f"📁 All files saved in: {output_path.absolute()}")
-    print(f"💾 Total files created: {successful_conversions}")
-    print("=" * 80 + "\n")
+            failed += 1
+
+    print(f"\nDone: {succeeded} pages converted, {failed} failed")
+    print(f"Files written to: {output_path.absolute()}")
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
     """
-    Main function for command-line execution.
-    Parses arguments and starts the documentation conversion process.
+    Build the command-line parser.
+
+    Returns:
+        argparse.ArgumentParser: The configured parser.
     """
-    # Create argument parser with detailed help
     parser = argparse.ArgumentParser(
-        description="Crawl documentation website and convert all pages to Markdown",
+        description="Crawl a documentation site and convert every page to Markdown",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
+        epilog="""Examples:
   python main.py "https://www.gradio.app/main/guides/quickstart"
-  python main.py "https://docs.python.org/3/tutorial/" -o python_docs
-  python main.py "https://example.com/docs" -o docs -f urls.txt
-  
-This script will:
-  1. Crawl the documentation starting from the base URL
-  2. Read URLs from the file created by the crawler
-  3. Convert each page to Markdown format
-  4. Save all files in an organized output directory
-  
-Note: The crawler automatically saves URLs to documentation_urls.txt (or specified file)
-      for reference and potential manual editing before conversion.
-        """
+  python main.py "https://docs.python.org/3/tutorial/" -o python_docs -n 50
+  python main.py "https://example.com/docs" --skip-crawl -f urls.txt
+""",
     )
-    
-    # Add required positional argument
-    parser.add_argument(
-        "base_url",
-        type=str,
-        help="Base URL of the documentation to crawl and convert"
-    )
-    
-    # Add optional arguments
+    parser.add_argument("start_url", help="URL to start crawling from")
     parser.add_argument(
         "-o", "--output",
-        type=str,
-        default="markdown_output",
-        help="Output directory for Markdown files (default: markdown_output)"
+        default=DEFAULT_OUTPUT_DIR,
+        help=f"Directory for the Markdown files (default: {DEFAULT_OUTPUT_DIR})",
     )
-    
     parser.add_argument(
         "-f", "--file",
-        type=str,
-        default="documentation_urls.txt",
-        help="File where crawler saves URLs and we read from (default: documentation_urls.txt)"
+        default=crawler.DEFAULT_URLS_FILE,
+        help=f"File the crawled URLs are written to and read back from (default: {crawler.DEFAULT_URLS_FILE})",
     )
-    
     parser.add_argument(
-        "-v", "--version",
-        action="version",
-        version="%(prog)s 1.0.0"
+        "--skip-crawl",
+        action="store_true",
+        help="Reuse the URLs already in --file instead of crawling again",
     )
-    
-    # Parse command-line arguments
-    args = parser.parse_args()
-    
-    # Validate URL format
-    if not (args.base_url.startswith("http://") or args.base_url.startswith("https://")):
-        print("❌ Error: URL must start with 'http://' or 'https://'", file=sys.stderr)
-        print(f"   Received: {args.base_url}")
-        sys.exit(1)
-    
-    # Start the processing
+    parser.add_argument(
+        "-m", "--model",
+        default=crawler.DEFAULT_MODEL,
+        help=f"OpenAI model used to find navigation links (default: {crawler.DEFAULT_MODEL})",
+    )
+    parser.add_argument(
+        "-r", "--reasoning-effort",
+        default=crawler.DEFAULT_REASONING_EFFORT,
+        choices=["low", "medium", "high"],
+        help=f"Reasoning effort of the model (default: {crawler.DEFAULT_REASONING_EFFORT})",
+    )
+    parser.add_argument(
+        "-n", "--max-pages",
+        type=int,
+        default=crawler.DEFAULT_MAX_PAGES,
+        help=f"Maximum number of pages to crawl (default: {crawler.DEFAULT_MAX_PAGES})",
+    )
+    parser.add_argument(
+        "-d", "--delay",
+        type=float,
+        default=crawler.DEFAULT_DELAY,
+        help=f"Seconds to wait between page requests (default: {crawler.DEFAULT_DELAY})",
+    )
+    return parser
+
+
+def main() -> None:
+    """Run the full pipeline from the command line."""
+    args = build_parser().parse_args()
+
+    if not args.start_url.startswith(("http://", "https://")):
+        sys.exit(f"Error: URL must start with 'http://' or 'https://' (got: {args.start_url})")
+
     try:
-        process_documentation(args.base_url, args.output, args.file)
+        process_documentation(
+            start_url=args.start_url,
+            output_dir=args.output,
+            urls_file=args.file,
+            skip_crawl=args.skip_crawl,
+            max_pages=args.max_pages,
+            model=args.model,
+            reasoning_effort=args.reasoning_effort,
+            delay=args.delay,
+        )
+    except ValueError as e:
+        sys.exit(f"Error: {e}")
     except KeyboardInterrupt:
-        print("\n\n⚠️  Process interrupted by user. Exiting...")
-        sys.exit(1)
-    except Exception as e:
-        print(f"\n❌ An error occurred: {e}", file=sys.stderr)
-        sys.exit(1)
+        sys.exit("\nInterrupted by user.")
 
 
 if __name__ == "__main__":
